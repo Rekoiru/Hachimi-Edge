@@ -3,3 +3,6 @@
 /.vscode
 /plugins
 dump.cs
+*.patch
+*.diff
+*.zip
