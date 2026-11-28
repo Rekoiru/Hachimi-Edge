@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "hachimi"
-version = "0.25.22"
+version = "0.26.1"
 dependencies = [
  "android_logger",
  "arc-swap",
@@ -1367,7 +1367,7 @@ dependencies = [
  "getrandom",
  "libc",
  "untrusted",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
