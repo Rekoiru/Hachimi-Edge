@@ -2,6 +2,10 @@ use crate::{
     core::{hachimi::UITextConfig, Hachimi, game::Region},
     il2cpp::{
         ext::{Il2CppObjectExt, StringExt},
+        hook::{
+            UnityEngine_CoreModule::{Component, GameObject, RectTransform},
+            UnityEngine_UI::Text as UIText,
+        },
         symbols::{get_field_from_name, get_field_object_value, get_method_addr},
         types::*
     }
@@ -11,9 +15,11 @@ use super::{GachaExecutableUnit, PartsHorizontalTextSet};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use once_cell::sync::Lazy;
 
 static ORIGINAL_POSITIONS: Lazy<Mutex<HashMap<usize, Vector2_t>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static FORCE_POSITION_REFRESH: AtomicBool = AtomicBool::new(false);
 
 static mut DAILY_TEXT_SET_FIELD: *mut FieldInfo = null_mut();
 static mut DRAW_COUNT_TEXT_SET_FIELD: *mut FieldInfo = null_mut();
@@ -46,7 +52,9 @@ extern "C" fn InitializeJp(this: *mut Il2CppObject, executable: *mut Il2CppObjec
         return;
     }
 
+    FORCE_POSITION_REFRESH.store(true, Ordering::Relaxed);
     apply_gacha_button_config(this, executable);
+    FORCE_POSITION_REFRESH.store(false, Ordering::Relaxed);
 }
 
 type InitializeOtherFn = extern "C" fn(this: *mut Il2CppObject, executable: *mut Il2CppObject, card_type: i32, ticket_counter: *mut Il2CppObject, on_success: *mut Il2CppObject, is_only_one: bool, index: i32);
@@ -57,7 +65,9 @@ extern "C" fn InitializeOther(this: *mut Il2CppObject, executable: *mut Il2CppOb
         return;
     }
 
+    FORCE_POSITION_REFRESH.store(true, Ordering::Relaxed);
     apply_gacha_button_config(this, executable);
+    FORCE_POSITION_REFRESH.store(false, Ordering::Relaxed);
 }
 
 extern "C" fn SetButtonText(this: *mut Il2CppObject) {
@@ -72,11 +82,76 @@ extern "C" fn SetButtonText(this: *mut Il2CppObject) {
     }
 }
 
+fn get_text_set_slice(set: *mut Il2CppObject) -> &'static [*mut Il2CppObject] {
+    if set.is_null() {
+        return &[];
+    }
+    let text_array = PartsHorizontalTextSet::get_textArray(set);
+    if text_array.is_null() {
+        return &[];
+    }
+    unsafe {
+        let length = (*text_array).max_length as usize;
+        std::slice::from_raw_parts(
+            (*text_array).vector.as_ptr() as *const *mut Il2CppObject,
+            length
+        )
+    }
+}
+
+fn apply_auto_layout(this: *mut Il2CppObject) {
+    let daily_elements = get_text_set_slice(get_dailyTextSet(this));
+    for (i, &text_obj) in daily_elements.iter().enumerate() {
+        if text_obj.is_null() {
+            continue;
+        }
+        UIText::set_fontSize(text_obj, 34);
+        if i == 4 {
+            UIText::set_resizeTextForBestFit(text_obj, true);
+            UIText::set_resizeTextMaxSize(text_obj, 34);
+            UIText::set_horizontalOverflow(text_obj, 0);
+        }
+    }
+
+    let draw_elements = get_text_set_slice(get_drawCountTextSet(this));
+    for (i, &text_obj) in draw_elements.iter().enumerate() {
+        if text_obj.is_null() {
+            continue;
+        }
+        match i {
+            0 | 1 => {
+                UIText::set_fontSize(text_obj, 34);
+            }
+            2 => {
+                UIText::set_fontSize(text_obj, 34);
+                UIText::set_resizeTextForBestFit(text_obj, true);
+                UIText::set_resizeTextMaxSize(text_obj, 34);
+                UIText::set_horizontalOverflow(text_obj, 0);
+                let tr = Component::get_transform(text_obj);
+                if !tr.is_null() {
+                    RectTransform::set_sizeDelta(tr, Vector2_t { x: 100.0, y: 65.0 });
+                }
+            }
+            3 => {
+                let go = Component::get_gameObject(text_obj);
+                if !go.is_null() {
+                    GameObject::SetActive(go, false);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn apply_gacha_button_config(this: *mut Il2CppObject, executable: *mut Il2CppObject) {
     let config = &Hachimi::instance().localized_data.load().config;
     let Some(gacha_overrides) = config.gacha_buttons_override.as_ref() else {
         return;
     };
+
+    if gacha_overrides.auto_adjust_layout && Hachimi::instance().game.region == Region::Japan {
+        apply_auto_layout(this);
+    }
 
     let button_config = select_button_config(executable, gacha_overrides);
     let Some((cfg, cfg_name)) = button_config else {
@@ -107,9 +182,8 @@ fn select_button_config<'a>(
     let is_daily = GachaExecutableUnit::get_IsDaily(executable);
     let is_free = GachaExecutableUnit::get_IsFree(executable);
     let is_paid = GachaExecutableUnit::get_IsPaid(executable);
-    let draw_count = GachaExecutableUnit::get_DrawCount(executable);
 
-    // priority is daily > free > paid > count-based
+    // priority is daily > free > paid > default
     if is_daily {
         if let Some(cfg) = gacha_overrides.gacha_button_daily.as_ref() {
             return Some((cfg, "gacha_button_daily"));
@@ -126,20 +200,6 @@ fn select_button_config<'a>(
         if let Some(cfg) = gacha_overrides.gacha_button_paid.as_ref() {
             return Some((cfg, "gacha_button_paid"));
         }
-    }
-
-    // count selection
-    let count_config = match draw_count {
-        10 => gacha_overrides.gacha_button_10.as_ref().map(|cfg| (cfg, "gacha_button_10")),
-        5 => gacha_overrides.gacha_button_5.as_ref().map(|cfg| (cfg, "gacha_button_5")),
-        3 => gacha_overrides.gacha_button_3.as_ref().map(|cfg| (cfg, "gacha_button_3")),
-        2 => gacha_overrides.gacha_button_2.as_ref().map(|cfg| (cfg, "gacha_button_2")),
-        1 => gacha_overrides.gacha_button_1.as_ref().map(|cfg| (cfg, "gacha_button_1")),
-        _ => None
-    };
-
-    if count_config.is_some() {
-        return count_config;
     }
 
     if let Some(cfg) = gacha_overrides.gacha_button_default.as_ref() {
@@ -410,11 +470,17 @@ fn get_position_functions(rect_transform: *mut Il2CppObject) -> Option<(GetAncho
 }
 
 fn get_or_store_original_position(rect_transform: *mut Il2CppObject, current_x: f32, current_y: f32) -> (f32, f32) {
-    let mut map = ORIGINAL_POSITIONS.lock().unwrap();
-    let base_pos_ref = map.entry(rect_transform as usize).or_insert_with(|| {
-        Vector2_t { x: current_x, y: current_y }
-    });
-    (base_pos_ref.x, base_pos_ref.y)
+    let Ok(mut map) = ORIGINAL_POSITIONS.lock() else {
+        return (current_x, current_y);
+    };
+    let pos = Vector2_t { x: current_x, y: current_y };
+    if FORCE_POSITION_REFRESH.load(Ordering::Relaxed) {
+        map.insert(rect_transform as usize, pos);
+        (current_x, current_y)
+    } else {
+        let base = map.entry(rect_transform as usize).or_insert(pos);
+        (base.x, base.y)
+    }
 }
 
 pub fn init(umamusume: *const Il2CppImage) {

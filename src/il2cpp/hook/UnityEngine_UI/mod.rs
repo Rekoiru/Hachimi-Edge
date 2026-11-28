@@ -20,5 +20,6 @@ pub fn init() {
     Image::init(image);
     LayoutGroup::init(image);
     HorizontalOrVerticalLayoutGroup::init(image);
+    VerticalLayoutGroup::init(image);
     ContentSizeFitter::init(image);
 }

@@ -32,7 +32,7 @@ mod SingleModeUtils;
 mod MasterSingleModeTurn;
 mod TextFontManager;
 mod TextFormat;
-mod TextCommon;
+pub mod TextCommon;
 mod TextMeshProUguiCommon;
 mod StoryChoiceController;
 mod StoryViewController;
@@ -61,7 +61,6 @@ pub mod TimeUtil;
 pub mod CameraData;
 pub mod DialogManager;
 mod CharacterHomeTopUI;
-mod CharacterHomeTopUIController;
 mod PartsGachaButton;
 mod PartsHorizontalTextSet;
 mod GachaExecutableUnit;
@@ -77,6 +76,13 @@ pub mod StoryTimelineLiveStreamingClipData;
 pub mod LiveStreamingCommentScriptableObject;
 pub mod PartsCommonHeaderTitle;
 pub mod PartsSingleModeHeaderTitle;
+pub mod PartsCharacterProperList;
+mod PaddockCharaStatus;
+mod PartsGetSkillPlate;
+pub mod PartsSingleModeStartProperFrame;
+mod PartsSingleModeStartProperStatus;
+pub mod ProperIcon;
+mod RaceEntryTableButton;
 pub mod TitleView;
 
 #[cfg(target_os = "windows")]
@@ -151,7 +157,6 @@ pub fn init() {
     TimeUtil::init(image);
     DialogManager::init(image);
     CharacterHomeTopUI::init(image);
-    CharacterHomeTopUIController::init(image);
     PartsGachaButton::init(image);
     PartsHorizontalTextSet::init(image);
     GachaExecutableUnit::init(image);
@@ -166,6 +171,13 @@ pub fn init() {
     LiveStreamingCommentScriptableObject::init(image);
     PartsCommonHeaderTitle::init(image);
     PartsSingleModeHeaderTitle::init(image);
+    ProperIcon::init(image);
+    PartsCharacterProperList::init(image);
+    PaddockCharaStatus::init(image);
+    PartsGetSkillPlate::init(image);
+    PartsSingleModeStartProperFrame::init(image);
+    PartsSingleModeStartProperStatus::init(image);
+    RaceEntryTableButton::init(image);
     TitleView::init(image);
     
     #[cfg(target_os = "windows")]
