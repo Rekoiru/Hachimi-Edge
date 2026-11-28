@@ -568,24 +568,29 @@ fn compute_and_cache_position(
         };
     };
 
-    let base = match map.get(&(rect_transform as usize)) {
+    let (base_x, base_y) = match map.get(&(rect_transform as usize)) {
         // Reuse cached base only if current still matches what we last wrote (button was reused without reset)
         Some(cached)
             if (current.x - cached.last_set.x).abs() < 1e-3
                 && (current.y - cached.last_set.y).abs() < 1e-3 =>
         {
-            cached.base
+            (cached.base.x, cached.base.y)
         }
-        _ => current,
+        _ => (current.x, current.y),
     };
 
-    let last_set = Vector2_t {
-        x: anchored_x.unwrap_or(base.x) + ox,
-        y: anchored_y.unwrap_or(base.y) + oy,
-    };
+    let target_x = anchored_x.unwrap_or(base_x) + ox;
+    let target_y = anchored_y.unwrap_or(base_y) + oy;
 
-    map.insert(rect_transform as usize, CachedPosition { base, last_set });
-    last_set
+    map.insert(
+        rect_transform as usize,
+        CachedPosition {
+            base: Vector2_t { x: base_x, y: base_y },
+            last_set: Vector2_t { x: target_x, y: target_y },
+        },
+    );
+
+    Vector2_t { x: target_x, y: target_y }
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
