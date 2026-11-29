@@ -17,12 +17,8 @@ use std::sync::Mutex;
 use std::ptr::null_mut;
 use once_cell::sync::Lazy;
 
-struct CachedPosition {
-    base: Vector2_t,
-    last_set: Vector2_t,
-}
-
-static ORIGINAL_POSITIONS: Lazy<Mutex<HashMap<usize, CachedPosition>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+// WARNING: Intentionally never cleared or overwritten; Unity reuses these RectTransforms without resetting anchoredPosition, so "fixing" it causes offset drift.
+static ORIGINAL_POSITIONS: Lazy<Mutex<HashMap<usize, Vector2_t>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 static mut DAILY_TEXT_SET_FIELD: *mut FieldInfo = null_mut();
 static mut DRAW_COUNT_TEXT_SET_FIELD: *mut FieldInfo = null_mut();
@@ -501,17 +497,12 @@ fn apply_rect_offset(obj: *mut Il2CppObject, config: &UITextConfig) {
         || offset_x.is_some() || offset_y.is_some()
     {
         let current_pos = RectTransform::get_anchoredPosition(rect_transform);
-        let ox = offset_x.unwrap_or(0.0);
-        let oy = offset_y.unwrap_or(0.0);
-        let new_pos = compute_and_cache_position(
-            rect_transform,
-            current_pos,
-            config.anchored_position_x,
-            config.anchored_position_y,
-            ox,
-            oy,
-        );
-        RectTransform::set_anchoredPosition(rect_transform, new_pos);
+        let (base_x, base_y) = get_or_store_original_position(rect_transform, current_pos.x, current_pos.y);
+
+        let new_x = config.anchored_position_x.unwrap_or(base_x) + offset_x.unwrap_or(0.0);
+        let new_y = config.anchored_position_y.unwrap_or(base_y) + offset_y.unwrap_or(0.0);
+
+        RectTransform::set_anchoredPosition(rect_transform, Vector2_t { x: new_x, y: new_y });
     }
 }
 
@@ -553,44 +544,14 @@ fn get_rect_transform(obj: *mut Il2CppObject) -> Option<*mut Il2CppObject> {
     }
 }
 
-fn compute_and_cache_position(
-    rect_transform: *mut Il2CppObject,
-    current: Vector2_t,
-    anchored_x: Option<f32>,
-    anchored_y: Option<f32>,
-    ox: f32,
-    oy: f32,
-) -> Vector2_t {
+fn get_or_store_original_position(rect_transform: *mut Il2CppObject, current_x: f32, current_y: f32) -> (f32, f32) {
     let Ok(mut map) = ORIGINAL_POSITIONS.lock() else {
-        return Vector2_t {
-            x: anchored_x.unwrap_or(current.x) + ox,
-            y: anchored_y.unwrap_or(current.y) + oy,
-        };
+        return (current_x, current_y);
     };
-
-    let (base_x, base_y) = match map.get(&(rect_transform as usize)) {
-        // Reuse cached base only if current still matches what we last wrote (button was reused without reset)
-        Some(cached)
-            if (current.x - cached.last_set.x).abs() < 1e-3
-                && (current.y - cached.last_set.y).abs() < 1e-3 =>
-        {
-            (cached.base.x, cached.base.y)
-        }
-        _ => (current.x, current.y),
-    };
-
-    let target_x = anchored_x.unwrap_or(base_x) + ox;
-    let target_y = anchored_y.unwrap_or(base_y) + oy;
-
-    map.insert(
-        rect_transform as usize,
-        CachedPosition {
-            base: Vector2_t { x: base_x, y: base_y },
-            last_set: Vector2_t { x: target_x, y: target_y },
-        },
-    );
-
-    Vector2_t { x: target_x, y: target_y }
+    let base_pos_ref = map.entry(rect_transform as usize).or_insert_with(|| {
+        Vector2_t { x: current_x, y: current_y }
+    });
+    (base_pos_ref.x, base_pos_ref.y)
 }
 
 pub fn init(umamusume: *const Il2CppImage) {

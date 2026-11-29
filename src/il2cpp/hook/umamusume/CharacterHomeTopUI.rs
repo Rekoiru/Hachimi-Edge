@@ -40,6 +40,7 @@ static mut SUCCESSION_ONLY_CHARA_ROOT_BUTTON_FIELD: *mut FieldInfo = null_mut();
 static mut SUCCESSION_ONLY_START_BUTTON_FIELD: *mut FieldInfo = null_mut();
 static mut SUCCESSION_ONLY_LIST_BUTTON_FIELD: *mut FieldInfo = null_mut();
 
+// WARNING: Intentionally never cleared or overwritten; Unity reuses these RectTransforms without resetting anchoredPosition, so "fixing" it causes offset drift.
 static ORIGINAL_POSITIONS: Lazy<Mutex<HashMap<usize, Vector2_t>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 type UpdateViewFn = extern "C" fn(this: *mut Il2CppObject);
@@ -499,11 +500,6 @@ extern "C" fn UpdateView(this: *mut Il2CppObject) {
     if !is_valid_enhancement_context(this) {
         get_orig_fn!(UpdateView, UpdateViewFn)(this);
         return;
-    }
-
-    // Clear stale position cache before the original resets the UI
-    if let Ok(mut map) = ORIGINAL_POSITIONS.lock() {
-        map.clear();
     }
 
     // call the UI first
