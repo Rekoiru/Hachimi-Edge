@@ -1,15 +1,19 @@
 use crate::{
     core::{hachimi::UITextConfig, Hachimi},
     il2cpp::{
-    ext::StringExt, hook::{UnityEngine_CoreModule::{Component, GameObject, RectTransform}, UnityEngine_TextRenderingModule::TextAnchor, UnityEngine_UI::Text}, symbols::get_method_addr, types::*
-}};
+        ext::StringExt,
+        hook::{
+            UnityEngine_CoreModule::{Component, GameObject, RectTransform},
+            UnityEngine_TextRenderingModule::TextAnchor,
+            UnityEngine_UI::Text,
+        },
+        symbols::get_method_addr,
+        types::*,
+        utils::{apply_position_offset, apply_text_config, get_rect_transform},
+    },
+};
 
 use super::{ButtonCommon, CharacterNoteTopView, TextCommon, ViewControllerBase};
-use std::collections::HashMap;
-use std::sync::Mutex;
-use once_cell::sync::Lazy;
-
-static ORIGINAL_POSITIONS: Lazy<Mutex<HashMap<usize, Vector2_t>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 type InitializeViewFn = extern "C" fn(this: *mut Il2CppObject) -> *mut Il2CppObject;
 extern "C" fn InitializeView(this: *mut Il2CppObject) -> *mut Il2CppObject {
@@ -18,96 +22,73 @@ extern "C" fn InitializeView(this: *mut Il2CppObject) -> *mut Il2CppObject {
 
     if let Some(config) = config.character_note_top_gallery_button.as_ref() {
         let gallery_button = CharacterNoteTopView::get_ButtonGallery(view);
-        apply_gallery_button_config(gallery_button, config);
+        apply_gallery_button_config(
+            gallery_button,
+            config,
+            Vector2_t { x: 240.0, y: 110.0 },
+            Vector2_t { x: -41.0, y: 1.6 },
+        );
     }
 
     if let Some(config) = config.character_note_top_talk_gallery_button.as_ref() {
         let talk_gallery_button = CharacterNoteTopView::get_ButtonTalkGallery(view);
-        apply_gallery_button_config(talk_gallery_button, config);
+        apply_gallery_button_config(
+            talk_gallery_button,
+            config,
+            Vector2_t { x: 210.0, y: 110.0 },
+            Vector2_t { x: -10.0, y: 1.6 },
+        );
     }
 
     get_orig_fn!(InitializeView, InitializeViewFn)(this)
 }
 
-fn apply_gallery_button_config(button: *mut Il2CppObject, config: &UITextConfig) {
+fn apply_gallery_button_config(
+    button: *mut Il2CppObject,
+    config: &UITextConfig,
+    default_size_delta: Vector2_t,
+    default_anchored_pos: Vector2_t,
+) {
+    if button.is_null() {
+        return;
+    }
+
     let target_text = ButtonCommon::get_TargetText(button);
+    if target_text.is_null() {
+        return;
+    }
 
-    if let Some(text) = config.text.as_ref() {
+    if config.text.is_some() {
         let game_object = Component::get_gameObject(button);
-        let text_objects = GameObject::GetComponentsInChildren(game_object, TextCommon::type_object(), true);
-
-        let empty_str = "".to_il2cpp_string();
-        for text_object in unsafe { text_objects.as_slice().iter() } {
-            if *text_object != target_text {
-                Text::set_text(*text_object, empty_str);
+        if !game_object.is_null() {
+            let text_objects = GameObject::GetComponentsInChildren(game_object, TextCommon::type_object(), true);
+            if !text_objects.this.is_null() {
+                let empty_str = "".to_il2cpp_string();
+                for &mut text_object in unsafe { text_objects.as_slice() } {
+                    if !text_object.is_null() && text_object != target_text {
+                        Text::set_text(text_object, empty_str);
+                        let go = Component::get_gameObject(text_object);
+                        if !go.is_null() {
+                            GameObject::SetActive(go, false);
+                        }
+                    }
+                }
             }
         }
 
         Text::set_horizontalOverflow(target_text, 1);
         Text::set_alignment(target_text, TextAnchor::UpperLeft);
-        Text::set_text(target_text, text.to_il2cpp_string());
     }
 
-    if let Some(font_size) = config.font_size {
-        Text::set_fontSize(target_text, font_size);
+    Text::set_lineSpacing(target_text, 0.6);
+    apply_text_config(target_text, config, 0);
+
+    if let Some(rect_transform) = get_rect_transform(target_text) {
+        RectTransform::set_sizeDelta(rect_transform, default_size_delta);
+        RectTransform::set_anchoredPosition(rect_transform, default_anchored_pos);
     }
 
-    if let Some(line_spacing) = config.line_spacing {
-        Text::set_lineSpacing(target_text, line_spacing);
-    }
-    
-    // Apply position offset
-    if config.position_offset_x.is_some() || config.position_offset_y.is_some() {
-        let text_go = Component::get_gameObject(target_text);
-        if !text_go.is_null() {
-            let rt_type = RectTransform::type_object();
-            if rt_type.is_null() {
-                error!("  RectTransform type object is null!");
-                return;
-            }
-            
-            let rect_transform = GameObject::GetComponentInChildren(text_go, rt_type, true);
-            if !rect_transform.is_null() {
-                use crate::il2cpp::{ext::Il2CppObjectExt, symbols::get_method_addr};
-                let klass = unsafe { (*rect_transform).klass() };
-                
-                let get_anchored_pos_addr = get_method_addr(klass, c"get_anchoredPosition", 0);
-                let set_anchored_pos_addr = get_method_addr(klass, c"set_anchoredPosition", 1);
-                
-                if get_anchored_pos_addr != 0 && set_anchored_pos_addr != 0 {
-                    type GetAnchoredPositionFn = extern "C" fn(*mut Il2CppObject) -> Vector2_t;
-                    type SetAnchoredPositionFn = extern "C" fn(*mut Il2CppObject, Vector2_t);
-                    
-                    let get_anchored_pos: GetAnchoredPositionFn = unsafe { std::mem::transmute(get_anchored_pos_addr) };
-                    let set_anchored_pos: SetAnchoredPositionFn = unsafe { std::mem::transmute(set_anchored_pos_addr) };
-                    
-                    let mut anchored_pos = get_anchored_pos(rect_transform);
-                    
-                    // Use stored original position if available, otherwise store current as original
-                    let mut original_pos_map = ORIGINAL_POSITIONS.lock().unwrap();
-                    let base_pos_ref = original_pos_map.entry(rect_transform as usize).or_insert_with(|| {
-                        Vector2_t { x: anchored_pos.x, y: anchored_pos.y }
-                    });
-                    let (base_x, base_y) = (base_pos_ref.x, base_pos_ref.y);
-                    drop(original_pos_map);
-                    
-                    if let Some(ox) = config.position_offset_x {
-                        anchored_pos.x = base_x + ox;
-                    } else {
-                        anchored_pos.x = base_x;
-                    }
-                    
-                    if let Some(oy) = config.position_offset_y {
-                        anchored_pos.y = base_y + oy;
-                    } else {
-                        anchored_pos.y = base_y;
-                    }
-                    
-                    set_anchored_pos(rect_transform, anchored_pos);
-                }
-            }
-        }
-    }
+    apply_position_offset(target_text, config, 0);
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
