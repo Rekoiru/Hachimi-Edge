@@ -636,6 +636,7 @@ pub struct CommonOverrides {
     pub position_offset_y: Option<f32>,
     pub text_override: Option<String>,
     pub content_size_fitter: Option<bool>,
+    pub auto_narrow: Option<bool>,
 }
 
 impl CommonOverrides {
@@ -688,6 +689,8 @@ pub struct TextSettings {
     #[serde(default = "TextSettings::default_font_scale")]
     pub font_scale: f32,
     #[serde(default)]
+    pub auto_narrow: bool,
+    #[serde(default)]
     pub font_overrides: FnvHashMap<String, i32>,
     #[serde(default)]
     pub text_properties_overrides: FnvHashMap<String, TextPropertyOverrides>,
@@ -701,6 +704,7 @@ impl Default for TextSettings {
     fn default() -> Self {
         Self {
             font_scale: 1.0,
+            auto_narrow: false,
             font_overrides: Default::default(),
             text_properties_overrides: Default::default(),
         }

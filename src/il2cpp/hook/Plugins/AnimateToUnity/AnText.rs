@@ -64,39 +64,31 @@ type _UpdateTextFn = extern "C" fn(this: *mut Il2CppObject);
 #[cfg(not(target_os = "android"))]
 type _UpdateTextFn = extern "C" fn(this: *mut Il2CppObject, method: usize);
 
-// public wrapper functions
-static mut _UPDATE_POSITION_ADDR: usize = 0;
-pub fn _UpdatePosition(this: *mut Il2CppObject) {
-    if this.is_null() || unsafe { _UPDATE_POSITION_ADDR } == 0 { return; }
+fn call_void_method(this: *mut Il2CppObject, addr: usize) {
+    if this.is_null() || addr == 0 { return; }
     unsafe {
         #[cfg(target_os = "android")]
         {
-            let orig_fn: _UpdatePositionFn = std::mem::transmute(_UPDATE_POSITION_ADDR);
+            let orig_fn: extern "C" fn(*mut Il2CppObject) = std::mem::transmute(addr);
             orig_fn(this);
         }
         #[cfg(not(target_os = "android"))]
         {
-            let orig_fn: _UpdatePositionFn = std::mem::transmute(_UPDATE_POSITION_ADDR);
-            orig_fn(this, _UPDATE_POSITION_ADDR);
+            let orig_fn: extern "C" fn(*mut Il2CppObject, usize) = std::mem::transmute(addr);
+            orig_fn(this, addr);
         }
     }
 }
 
+// public wrapper functions
+static mut _UPDATE_POSITION_ADDR: usize = 0;
+pub fn _UpdatePosition(this: *mut Il2CppObject) {
+    call_void_method(this, unsafe { _UPDATE_POSITION_ADDR });
+}
+
 static mut _UPDATE_TEXT_ADDR: usize = 0;
 fn _UpdateTextWrapper(this: *mut Il2CppObject) {
-    if this.is_null() || unsafe { _UPDATE_TEXT_ADDR } == 0 { return; }
-    unsafe {
-        #[cfg(target_os = "android")]
-        {
-            let orig_fn: _UpdateTextFn = std::mem::transmute(_UPDATE_TEXT_ADDR);
-            orig_fn(this);
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            let orig_fn: _UpdateTextFn = std::mem::transmute(_UPDATE_TEXT_ADDR);
-            orig_fn(this, _UPDATE_TEXT_ADDR);
-        }
-    }
+    call_void_method(this, unsafe { _UPDATE_TEXT_ADDR });
 }
 
 // hooks
@@ -120,7 +112,10 @@ extern "C" fn _UpdateText(this: *mut Il2CppObject) {
     let text_str = text.to_string();
 
     if let Ok(last_title) = crate::il2cpp::hook::umamusume::PartsSingleModeStoryEventTitle::LAST_STORY_EVENT_TITLE.read() {
-        if *last_title == text_str && text_str.contains('\n') {
+        if !last_title.is_empty() && *last_title == text_str {
+            if !unsafe { TEXT_ANCHOR_FIELD }.is_null() {
+                set_field_value(this, unsafe { TEXT_ANCHOR_FIELD }, &3i32);
+            }
             if let Some(config) = Hachimi::instance().localized_data.load().config.story_event_title.clone() {
                 if let Some(font_size) = config.font_size {
                     set_field_value(this, unsafe { FONTSIZE_FIELD }, &font_size);
@@ -160,7 +155,10 @@ extern "C" fn _UpdateText(this: *mut Il2CppObject, method: usize) {
     let text_str = text.to_string();
 
     if let Ok(last_title) = crate::il2cpp::hook::umamusume::PartsSingleModeStoryEventTitle::LAST_STORY_EVENT_TITLE.read() {
-        if *last_title == text_str && text_str.contains('\n') {
+        if !last_title.is_empty() && *last_title == text_str {
+            if !unsafe { TEXT_ANCHOR_FIELD }.is_null() {
+                set_field_value(this, unsafe { TEXT_ANCHOR_FIELD }, &3i32);
+            }
             if let Some(config) = Hachimi::instance().localized_data.load().config.story_event_title.clone() {
                 if let Some(font_size) = config.font_size {
                     set_field_value(this, unsafe { FONTSIZE_FIELD }, &font_size);

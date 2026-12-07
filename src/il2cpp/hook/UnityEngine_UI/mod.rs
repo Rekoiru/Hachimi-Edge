@@ -8,6 +8,7 @@ pub mod LayoutGroup;
 pub mod VerticalLayoutGroup;
 pub mod HorizontalOrVerticalLayoutGroup;
 pub mod ContentSizeFitter;
+pub mod VertexHelper;
 
 pub fn init() {
     get_assembly_image_or_return!(image, "UnityEngine.UI.dll");
@@ -22,4 +23,5 @@ pub fn init() {
     HorizontalOrVerticalLayoutGroup::init(image);
     VerticalLayoutGroup::init(image);
     ContentSizeFitter::init(image);
+    VertexHelper::init(image);
 }

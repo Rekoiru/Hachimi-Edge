@@ -34,24 +34,6 @@ struct StoredPosition {
 }
 static ORIGINAL_POSITIONS: Lazy<Mutex<HashMap<usize, StoredPosition>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
-#[derive(Clone)]
-enum ActionTarget {
-    Direct(*mut Il2CppObject),
-    Sibling { anchor: *mut Il2CppObject, name: String },
-}
-
-struct PendingAction {
-    target: ActionTarget,
-    properties: CommonOverrides,
-}
-unsafe impl Send for PendingAction {}
-
-struct PendingOffset {
-    actions: Vec<PendingAction>,
-}
-unsafe impl Send for PendingOffset {}
-static PENDING_OFFSETS: Lazy<Mutex<Vec<PendingOffset>>> = Lazy::new(|| Mutex::new(Vec::new()));
-
 pub fn mark_as_system_text_component(this: *mut Il2CppObject) {
     if this.is_null() { return; }
     let id = Object::get_instanceID(this);
@@ -63,6 +45,25 @@ pub fn mark_as_system_text_component(this: *mut Il2CppObject) {
             SYSTEM_TEXT_COMPONENTS.lock().unwrap().insert(go_id);
         }
     }
+}
+
+pub fn should_auto_narrow(obj: *mut Il2CppObject) -> bool {
+    if obj.is_null() {
+        return false;
+    }
+    let text_settings = Hachimi::instance().localized_data.load().text_settings.load();
+    if !text_settings.auto_narrow && text_settings.text_properties_overrides.is_empty() {
+        return false;
+    }
+    if !text_settings.text_properties_overrides.is_empty() {
+        let path = get_hierarchy_path(obj);
+        if let Some(props) = find_text_property_override(&text_settings.text_properties_overrides, &path) {
+            if let Some(auto_narrow) = props.common.auto_narrow {
+                return auto_narrow;
+            }
+        }
+    }
+    text_settings.auto_narrow
 }
 
 fn find_text_property_override<'a>(
@@ -186,7 +187,11 @@ extern "C" fn PopulateWithErrors(
             let common = &props.common;
             if let Some(fs) = common.font_size { settings.fontSize = fs; }
             if let Some(ls) = common.line_spacing { settings.lineSpacing = ls; }
-            if let Some(ho) = common.horizontal_overflow { settings.horizontalOverflow = ho; }
+            if let Some(ho) = common.horizontal_overflow {
+                settings.horizontalOverflow = ho;
+            } else if common.auto_narrow == Some(true) && !settings.resizeTextForBestFit && settings.verticalOverflow != 1 {
+                settings.horizontalOverflow = 1;
+            }
             if let Some(vo) = common.vertical_overflow { settings.verticalOverflow = vo; }
             if let Some(bf) = common.best_fit { settings.resizeTextForBestFit = bf; }
             if let Some(min) = common.min_size { settings.resizeTextMinSize = min; }
@@ -208,22 +213,34 @@ extern "C" fn PopulateWithErrors(
             if common.has_transform_overrides()
                 || props.sibling_name.is_some() || props.siblings.as_ref().map(|s: &Vec<SiblingOverride>| !s.is_empty()).unwrap_or(false)
             {
-                queue_position_offset(context, this, props);
-            }
-        }
+                apply_position_offsets(context, this, props);
 
-        if config.text_debug && config.text_property_dump {
-            let mut dumped = DUMPED_PATHS.lock().unwrap();
-            if !dumped.contains(&path) {
-                dump_properties(context, &path, &settings);
-                dumped.insert(path.clone());
+                // settings were built from the RectTransform before this hook ran; re-sync what the overrides changed
+                if !context.is_null() {
+                    let transform = unsafe { (*context).transform() };
+                    if !transform.is_null()
+                        && unsafe { il2cpp_class_is_assignable_from(RectTransform::class(), (*transform).klass()) }
+                    {
+                        let rect = RectTransform::get_rect(transform);
+                        if common.extents_x.is_none() && settings.generationExtents.x > 0.0 && rect.width > 0.0 {
+                            settings.generationExtents.x = rect.width;
+                        }
+                        if common.extents_y.is_none() && settings.generationExtents.y > 0.0 && rect.height > 0.0 {
+                            settings.generationExtents.y = rect.height;
+                        }
+                        let pivot = RectTransform::get_pivot(transform);
+                        settings.pivot.x = pivot.x;
+                        settings.pivot.y = pivot.y;
+                    }
+                }
             }
         }
-    } else if config.text_debug && config.text_property_dump {
+    }
+
+    if config.text_debug && config.text_property_dump {
         let mut dumped = DUMPED_PATHS.lock().unwrap();
-        if !dumped.contains(&path) {
+        if dumped.insert(path.clone()) {
             dump_properties(context, &path, &settings);
-            dumped.insert(path.clone());
         }
     }
 
@@ -236,86 +253,64 @@ extern "C" fn PopulateWithErrors(
         };
 
         if config.text_debug && config.text_log {
-            let hash = unsafe { (*str_).hash() };
-            let orig_s = unsafe { (*str_).as_utf16str().to_string() };
-
-            let safe_orig = orig_s.replace('\n', "\\n").replace('\r', "\\r");
-            let safe_processed = processed_text.replace('\n', "\\n").replace('\r', "\\r");
-
-            let (ctx_sd, ctx_pos, ctx_amin, ctx_amax, ctx_pivot) = if !context.is_null() {
-                unsafe {
-                    let rt = (*context).transform();
-                    if !rt.is_null() && il2cpp_class_is_assignable_from(RectTransform::class(), (*rt).klass()) {
-                        (
-                            RectTransform::get_sizeDelta(rt),
-                            RectTransform::get_anchoredPosition(rt),
-                            RectTransform::get_anchorMin(rt),
-                            RectTransform::get_anchorMax(rt),
-                            RectTransform::get_pivot(rt),
-                        )
-                    } else {
-                        (Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default())
-                    }
-                }
-            } else {
-                (Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default())
-            };
-
-            let csf_status = get_content_size_fitter_status(context);
-            if hashed_text.is_some() {
-                info!("[Hashed Text] Hash: {:X}, Original: [{}], Processed: [{}], FontSize: {}, BestFit: {}, HorizontalOverflow: {}, VerticalOverflow: {}, RichText: {}, ContentSizeFitter: {}, SizeDelta: (x: {}, y: {}), AnchoredPosition: (x: {}, y: {}), AnchorMin: (x: {}, y: {}), AnchorMax: (x: {}, y: {}), Pivot: (x: {}, y: {}), TextAnchor: {}, Extents: (x: {}, y: {}), Object: {}",
-                    hash, safe_orig, safe_processed, settings.fontSize, settings.resizeTextForBestFit,
-                    settings.horizontalOverflow, settings.verticalOverflow,
-                    settings.richText, csf_status, ctx_sd.x, ctx_sd.y, ctx_pos.x, ctx_pos.y,
-                    ctx_amin.x, ctx_amin.y, ctx_amax.x, ctx_amax.y, ctx_pivot.x, ctx_pivot.y,
-                    settings.textAnchor,
-                    settings.generationExtents.x, settings.generationExtents.y, path);
-            } else {
-                info!("[Generic Text] Original: [{}], Processed: [{}], FontSize: {}, BestFit: {}, HorizontalOverflow: {}, VerticalOverflow: {}, RichText: {}, ContentSizeFitter: {}, SizeDelta: (x: {}, y: {}), AnchoredPosition: (x: {}, y: {}), AnchorMin: (x: {}, y: {}), AnchorMax: (x: {}, y: {}), Pivot: (x: {}, y: {}), TextAnchor: {}, Extents: (x: {}, y: {}), Object: {}",
-                    safe_orig, safe_processed, settings.fontSize, settings.resizeTextForBestFit,
-                    settings.horizontalOverflow, settings.verticalOverflow,
-                    settings.richText, csf_status, ctx_sd.x, ctx_sd.y, ctx_pos.x, ctx_pos.y,
-                    ctx_amin.x, ctx_amin.y, ctx_amax.x, ctx_amax.y, ctx_pivot.x, ctx_pivot.y,
-                    settings.textAnchor,
-                    settings.generationExtents.x, settings.generationExtents.y, path);
-            }
+            log_text(hashed_text.is_some(), str_, Some(&processed_text), &settings, context, &path);
         }
         orig_fn(this, processed_text.to_il2cpp_string(), settings, context)
     } else {
         if config.text_debug && config.text_log {
-            let orig_s = unsafe { (*str_).as_utf16str().to_string() };
-            let orig_s = orig_s.replace('\n', "\\n").replace('\r', "\\r");
-
-            let (ctx_sd, ctx_pos, ctx_amin, ctx_amax, ctx_pivot) = if !context.is_null() {
-                unsafe {
-                    let rt = (*context).transform();
-                    if !rt.is_null() && il2cpp_class_is_assignable_from(RectTransform::class(), (*rt).klass()) {
-                        (
-                            RectTransform::get_sizeDelta(rt),
-                            RectTransform::get_anchoredPosition(rt),
-                            RectTransform::get_anchorMin(rt),
-                            RectTransform::get_anchorMax(rt),
-                            RectTransform::get_pivot(rt),
-                        )
-                    } else {
-                        (Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default())
-                    }
-                }
-            } else {
-                (Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default(), Vector2_t::default())
-            };
-
-            let csf_status = get_content_size_fitter_status(context);
-            info!("[Generic Text] Original: [{}], FontSize: {}, BestFit: {}, HorizontalOverflow: {}, VerticalOverflow: {}, RichText: {}, ContentSizeFitter: {}, SizeDelta: (x: {}, y: {}), AnchoredPosition: (x: {}, y: {}), AnchorMin: (x: {}, y: {}), AnchorMax: (x: {}, y: {}), Pivot: (x: {}, y: {}), TextAnchor: {}, Extents: (x: {}, y: {}), Object: {}",
-                orig_s, settings.fontSize, settings.resizeTextForBestFit,
-                settings.horizontalOverflow, settings.verticalOverflow,
-                settings.richText, csf_status, ctx_sd.x, ctx_sd.y, ctx_pos.x, ctx_pos.y,
-                ctx_amin.x, ctx_amin.y, ctx_amax.x, ctx_amax.y, ctx_pivot.x, ctx_pivot.y,
-                settings.textAnchor,
-                settings.generationExtents.x, settings.generationExtents.y, path);
+            log_text(false, str_, None, &settings, context, &path);
         }
         orig_fn(this, str_, settings, context)
     }
+}
+
+fn log_text(
+    hashed: bool,
+    str_: *mut Il2CppString,
+    processed: Option<&str>,
+    settings: &TextGenerationSettings_t,
+    context: *mut Il2CppObject,
+    path: &str,
+) {
+    let escape = |s: &str| s.replace('\n', "\\n").replace('\r', "\\r");
+    let orig = escape(&unsafe { (*str_).as_utf16str().to_string() });
+
+    let label = if hashed { "Hashed Text" } else { "Generic Text" };
+    let hash_part = if hashed {
+        format!("Hash: {:X}, ", unsafe { (*str_).hash() })
+    } else {
+        String::new()
+    };
+    let proc_part = processed.map(|p| format!("Processed: [{}], ", escape(p))).unwrap_or_default();
+
+    let zero = Vector2_t::default;
+    let (sd, pos, amin, amax, pivot) = if !context.is_null() {
+        unsafe {
+            let rt = (*context).transform();
+            if !rt.is_null() && il2cpp_class_is_assignable_from(RectTransform::class(), (*rt).klass()) {
+                (
+                    RectTransform::get_sizeDelta(rt),
+                    RectTransform::get_anchoredPosition(rt),
+                    RectTransform::get_anchorMin(rt),
+                    RectTransform::get_anchorMax(rt),
+                    RectTransform::get_pivot(rt),
+                )
+            } else {
+                (zero(), zero(), zero(), zero(), zero())
+            }
+        }
+    } else {
+        (zero(), zero(), zero(), zero(), zero())
+    };
+
+    info!("[{}] {}Original: [{}], {}FontSize: {}, BestFit: {}, HorizontalOverflow: {}, VerticalOverflow: {}, RichText: {}, ContentSizeFitter: {}, SizeDelta: (x: {}, y: {}), AnchoredPosition: (x: {}, y: {}), AnchorMin: (x: {}, y: {}), AnchorMax: (x: {}, y: {}), Pivot: (x: {}, y: {}), TextAnchor: {}, Extents: (x: {}, y: {}), Object: {}",
+        label, hash_part, orig, proc_part,
+        settings.fontSize, settings.resizeTextForBestFit,
+        settings.horizontalOverflow, settings.verticalOverflow,
+        settings.richText, get_content_size_fitter_status(context),
+        sd.x, sd.y, pos.x, pos.y, amin.x, amin.y, amax.x, amax.y, pivot.x, pivot.y,
+        settings.textAnchor,
+        settings.generationExtents.x, settings.generationExtents.y, path);
 }
 
 fn get_content_size_fitter_status(context: *mut Il2CppObject) -> &'static str {
@@ -337,92 +332,75 @@ fn get_content_size_fitter_status(context: *mut Il2CppObject) -> &'static str {
     }
 }
 
-fn queue_position_offset(context: *mut Il2CppObject, fallback: *mut Il2CppObject, props: &TextPropertyOverrides) {
+fn resolve_ancestor(mut transform: *mut Il2CppObject, levels: u32, label: &str, dbg: bool) -> *mut Il2CppObject {
+    if dbg {
+        info!("[PositionOffset] {} Start: {:#x} Name: [{}] Target Ancestor: {}", label, transform as usize, unsafe { (*transform).name() }, levels);
+    }
+    for i in 0..levels {
+        let parent = Transform::get_parent(transform);
+        if parent.is_null() {
+            if dbg { info!("[PositionOffset] {} hit null parent at level: {}", label, i); }
+            break;
+        }
+        transform = parent;
+    }
+    if dbg {
+        info!("[PositionOffset] {} Resolved Target: {:#x} Name: [{}]", label, transform as usize, unsafe { (*transform).name() });
+    }
+    transform
+}
+
+fn apply_sibling_overrides(anchor: *mut Il2CppObject, names: &str, properties: &CommonOverrides, dbg: bool) {
+    for sib_name in names.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(sibling) = find_sibling_by_name(anchor, sib_name) {
+            if dbg {
+                info!("[SiblingOffset] FOUND SIBLING: [{}] Transform: {:#x}", sib_name, sibling as usize);
+            }
+            apply_common_overrides(sibling, properties, dbg);
+        } else if dbg {
+            let parent = Transform::get_parent(anchor);
+            let parent_name = if parent.is_null() { "null".to_string() } else { get_hierarchy_path(parent) };
+            info!("[SiblingOffset] NOT FOUND Name: [{}] Under Parent: [{}] of Anchor: {:#x}", sib_name, parent_name, anchor as usize);
+        }
+    }
+}
+
+fn apply_position_offsets(context: *mut Il2CppObject, fallback: *mut Il2CppObject, props: &TextPropertyOverrides) {
     let start_obj = if !context.is_null() { context } else if !fallback.is_null() { fallback } else { return; };
     let config = Hachimi::instance().config.load();
+    let dbg = config.text_debug && config.text_position_debug;
 
-    let mut actions = Vec::new();
- 
     if props.common.has_transform_overrides() {
-        let mut transform = unsafe { (*start_obj).transform() };
+        let transform = unsafe { (*start_obj).transform() };
         if !transform.is_null() {
             let ancestor_levels = props.position_target_ancestor.unwrap_or(0);
-            if config.text_debug && config.text_position_debug {
-                debug!("[PositionOffset] QUEUE DIRECT Start: {:#x} Name: [{}] Target Ancestor: {}", transform as usize, unsafe { (*transform).name() }, ancestor_levels);
-            }
-            for i in 0..ancestor_levels {
-                let parent = Transform::get_parent(transform);
-                if parent.is_null() {
-                    if config.text_debug && config.text_position_debug { debug!("[PositionOffset] QUEUE DIRECT hit null parent at level: {}", i); }
-                    break;
-                }
-                transform = parent;
-            }
-            if config.text_debug && config.text_position_debug {
-                debug!("[PositionOffset] QUEUE DIRECT Resolved Target: {:#x} Name: [{}]", transform as usize, unsafe { (*transform).name() });
-            }
-            actions.push(PendingAction {
-                target: ActionTarget::Direct(transform),
-                properties: props.common.clone(),
-            });
+            let target = resolve_ancestor(transform, ancestor_levels, "DIRECT", dbg);
+            apply_common_overrides(target, &props.common, dbg);
         }
     }
 
     if let Some(ref sib_name) = props.sibling_name {
-        let mut anchor = unsafe { (*start_obj).transform() };
+        let anchor = unsafe { (*start_obj).transform() };
         if !anchor.is_null() {
             let ancestor_levels = props.sibling_target_ancestor.or(props.position_target_ancestor).unwrap_or(0);
-            for _ in 0..ancestor_levels {
-                let parent = Transform::get_parent(anchor);
-                if parent.is_null() { break; }
-                anchor = parent;
-            }
-            actions.push(PendingAction {
-                target: ActionTarget::Sibling {
-                    anchor,
-                    name: sib_name.clone(),
-                },
-                properties: CommonOverrides {
-                    position_offset_x: props.sibling_offset_x,
-                    position_offset_y: props.sibling_offset_y,
-                    ..Default::default()
-                },
-            });
+            let resolved = resolve_ancestor(anchor, ancestor_levels, "SIBLING", dbg);
+            let sib_props = CommonOverrides {
+                position_offset_x: props.sibling_offset_x,
+                position_offset_y: props.sibling_offset_y,
+                ..Default::default()
+            };
+            apply_sibling_overrides(resolved, sib_name, &sib_props, dbg);
         }
     }
 
     if let Some(ref siblings) = props.siblings {
         for sib in siblings {
-            let mut anchor = unsafe { (*start_obj).transform() };
+            let anchor = unsafe { (*start_obj).transform() };
             if anchor.is_null() { continue; }
             let ancestor_levels = sib.target_ancestor.or(props.sibling_target_ancestor).or(props.position_target_ancestor).unwrap_or(0);
-            if config.text_debug && config.text_position_debug {
-                debug!("[PositionOffset] QUEUE SIBLING start: {:#x} Name: [{}] Target Ancestor: {}", anchor as usize, unsafe { (*anchor).name() }, ancestor_levels);
-            }
-            for i in 0..ancestor_levels {
-                let parent = Transform::get_parent(anchor);
-                if parent.is_null() {
-                    if config.text_debug && config.text_position_debug { debug!("[PositionOffset] QUEUE SIBLING hit null parent at level: {}", i); }
-                    break;
-                }
-                anchor = parent;
-            }
-            if config.text_debug && config.text_position_debug {
-                debug!("[PositionOffset] QUEUE SIBLING Resolved Anchor: {:#x} Name: [{}]", anchor as usize, unsafe { (*anchor).name() });
-            }
-            actions.push(PendingAction {
-                target: ActionTarget::Sibling {
-                    anchor,
-                    name: sib.name.clone(),
-                },
-                properties: sib.properties.clone(),
-            });
+            let resolved = resolve_ancestor(anchor, ancestor_levels, "SIBLING", dbg);
+            apply_sibling_overrides(resolved, &sib.name, &sib.properties, dbg);
         }
-    }
-
-    if !actions.is_empty() {
-        let mut pending = PENDING_OFFSETS.lock().unwrap();
-        pending.push(PendingOffset { actions });
     }
 }
 
@@ -454,7 +432,6 @@ fn find_sibling_by_name(anchor: *mut Il2CppObject, sibling_name: &str) -> Option
 fn apply_common_overrides(
     target: *mut Il2CppObject,
     props: &CommonOverrides,
-    pos_map: &mut HashMap<usize, StoredPosition>,
     debug: bool,
 ) {
     if target.is_null() { return; }
@@ -524,29 +501,37 @@ fn apply_common_overrides(
             if props.anchored_position_x.is_some() || props.anchored_position_y.is_some()
                 || props.position_offset_x.is_some() || props.position_offset_y.is_some() {
                 let current_pos = RectTransform::get_anchoredPosition(target);
-                let (base_x, base_y) = if let Some(stored) = pos_map.get(&key) {
-                    let dx = (current_pos.x - stored.applied.x).abs();
-                    let dy = (current_pos.y - stored.applied.y).abs();
-                    if dx < 0.5 && dy < 0.5 { (stored.base.x, stored.base.y) } else { (current_pos.x, current_pos.y) }
-                } else {
-                    (current_pos.x, current_pos.y)
+                let (new_x, new_y) = {
+                    let mut pos_map = ORIGINAL_POSITIONS.lock().unwrap();
+                    let (base_x, base_y) = if let Some(stored) = pos_map.get(&key) {
+                        let dx = (current_pos.x - stored.applied.x).abs();
+                        let dy = (current_pos.y - stored.applied.y).abs();
+                        if dx < 0.5 && dy < 0.5 {
+                            (stored.base.x, stored.base.y)
+                        } else {
+                            (current_pos.x, current_pos.y)
+                        }
+                    } else {
+                        (current_pos.x, current_pos.y)
+                    };
+
+                    let mut new_x = if let Some(ax) = props.anchored_position_x { ax } else { base_x };
+                    let mut new_y = if let Some(ay) = props.anchored_position_y { ay } else { base_y };
+
+                    new_x += props.position_offset_x.unwrap_or(0.0);
+                    new_y += props.position_offset_y.unwrap_or(0.0);
+
+                    if debug {
+                        info!("[PositionOffset] APPLY transform: {:#x} Base: ({}, {}) -> New: ({}, {})",
+                            key, base_x, base_y, new_x, new_y);
+                    }
+
+                    pos_map.insert(key, StoredPosition {
+                        base: Vector2_t { x: base_x, y: base_y },
+                        applied: Vector2_t { x: new_x, y: new_y },
+                    });
+                    (new_x, new_y)
                 };
-
-                let mut new_x = if let Some(ax) = props.anchored_position_x { ax } else { base_x };
-                let mut new_y = if let Some(ay) = props.anchored_position_y { ay } else { base_y };
-
-                new_x += props.position_offset_x.unwrap_or(0.0);
-                new_y += props.position_offset_y.unwrap_or(0.0);
-
-                if debug {
-                    debug!("[PositionOffset] APPLY transform: {:#x} Base: ({}, {}) -> New: ({}, {})",
-                        key, base_x, base_y, new_x, new_y);
-                }
-
-                pos_map.insert(key, StoredPosition {
-                    base: Vector2_t { x: base_x, y: base_y },
-                    applied: Vector2_t { x: new_x, y: new_y },
-                });
                 RectTransform::set_anchoredPosition(target, Vector2_t { x: new_x, y: new_y });
             }
         }
@@ -569,51 +554,6 @@ fn apply_common_overrides(
                     if let Some(max) = props.max_size { Text::set_resizeTextMaxSize(component, max); }
                     if let Some(ta) = props.text_anchor { Text::set_alignment(component, std::mem::transmute(ta)); }
                     if let Some(ref text) = props.text_override { Text::set_text(component, text.to_il2cpp_string()); }
-                }
-            }
-        }
-    }
-}
-
-pub fn drain_pending_offsets() {
-    let mut pending = PENDING_OFFSETS.lock().unwrap();
-    if pending.is_empty() { return; }
-
-    let offsets: Vec<PendingOffset> = pending.drain(..).collect();
-    drop(pending);
-
-    let config = Hachimi::instance().config.load();
-    let mut pos_map = ORIGINAL_POSITIONS.lock().unwrap();
-    
-    pos_map.retain(|_, stored| {
-        (stored.base.x - stored.applied.x).abs() > 0.01 ||
-        (stored.base.y - stored.applied.y).abs() > 0.01
-    });
-
-    for p in offsets {
-        for action in p.actions {
-            match action.target {
-                ActionTarget::Direct(transform) => {
-                    apply_common_overrides(transform, &action.properties, &mut pos_map, config.text_debug && config.text_position_debug);
-                }
-                ActionTarget::Sibling { anchor, name } => {
-                    if anchor.is_null() || !Object::IsNativeObjectAlive(anchor) { continue; }
-                    if config.text_debug && config.text_position_debug {
-                        debug!("[SiblingOffset] DRAIN SIBLING Anchor: {:#x} Name: [{}] Searching for: [{}]", anchor as usize, get_hierarchy_path(anchor), name);
-                    }
-                    for sib_name in name.split(',').map(|s| s.trim()) {
-                        if sib_name.is_empty() { continue; }
-                        if let Some(sibling) = find_sibling_by_name(anchor, sib_name) {
-                            if config.text_debug && config.text_position_debug {
-                                debug!("[SiblingOffset] FOUND SIBLING: [{}] Transform: {:#x}", sib_name, sibling as usize);
-                            }
-                            apply_common_overrides(sibling, &action.properties, &mut pos_map, config.text_debug && config.text_position_debug);
-                        } else if config.text_debug && config.text_position_debug {
-                            let parent = Transform::get_parent(anchor);
-                            let parent_name = if parent.is_null() { "null".to_string() } else { get_hierarchy_path(parent) };
-                            debug!("[SiblingOffset] NOT FOUND Name: [{}] Under Parent: [{}] of Anchor: {:#x}", sib_name, parent_name, anchor as usize);
-                        }
-                    }
                 }
             }
         }
@@ -675,8 +615,6 @@ fn dump_properties(obj: *mut Il2CppObject, path: &str, settings: &TextGeneration
     if !rect_transform_obj.is_null() {
         unsafe {
             if il2cpp_class_is_assignable_from(RectTransform::class(), (*rect_transform_obj).klass()) {
-                use crate::il2cpp::hook::UnityEngine_CoreModule::{RectTransform, Transform};
-
                 let size = RectTransform::get_sizeDelta(rect_transform_obj);
                 let pos = RectTransform::get_anchoredPosition(rect_transform_obj);
                 let anchor_min = RectTransform::get_anchorMin(rect_transform_obj);
@@ -736,8 +674,6 @@ fn dump_properties(obj: *mut Il2CppObject, path: &str, settings: &TextGeneration
                     depth += 1;
                 }
             } else {
-                use crate::il2cpp::hook::UnityEngine_CoreModule::Transform;
-
                 let pos = Transform::get_localPosition(rect_transform_obj);
                 let scale = Transform::get_localScale(rect_transform_obj);
                 info!(
@@ -863,7 +799,7 @@ impl<'a> template::Context for TemplateContext<'a> {
                 self.settings.verticalOverflow = overflow;
             }
             "ls" => {
-            	// Example: $(ls 1.5) = separate lines by 1.5
+                // Example: $(ls 1.5) = separate lines by 1.5
                 let value = args.get(0)?;
                 let template::Token::NumberLit(ls) = *value else {
                     return None;
@@ -871,15 +807,15 @@ impl<'a> template::Context for TemplateContext<'a> {
                 self.settings.lineSpacing = ls as f32;
             }
             "ub" => {
-            	// update bounds
+                // update bounds
                 self.settings.updateBounds = true;
             }
             "bf" | "bestfit" => {
-            	// allow auto-resizing the font to the container size
+                // allow auto-resizing the font to the container size
                 self.settings.resizeTextForBestFit = true;
             }
             "min" => {
-            	// min font size - can be useful for some containers
+                // min font size - can be useful for some containers
                 let value = args.get(0)?;
                 let template::Token::NumberLit(min) = *value else {
                     return None;
@@ -887,7 +823,7 @@ impl<'a> template::Context for TemplateContext<'a> {
                 self.settings.resizeTextMinSize = min as i32;
             }
             "max" => {
-            	// max font size - can be useful for some containers
+                // max font size - can be useful for some containers
                 let value = args.get(0)?;
                 let template::Token::NumberLit(max) = *value else {
                     return None;
@@ -895,7 +831,7 @@ impl<'a> template::Context for TemplateContext<'a> {
                 self.settings.resizeTextMaxSize = max as i32;
             }
             "oob" => {
-            	// generate the text out of any bound
+                // generate the text out of any bound
                 self.settings.generateOutOfBounds = true;
             }
             _ => return None
@@ -916,8 +852,18 @@ impl template::Context for IgnoreTGFiltersContext {
     }
 }
 
+static mut GET_CHARACTERCOUNTVISIBLE_ADDR: usize = 0;
+impl_addr_wrapper_fn!(get_characterCountVisible, GET_CHARACTERCOUNTVISIBLE_ADDR, i32, this: *mut Il2CppObject);
+
+static mut GET_CHARACTERCOUNT_ADDR: usize = 0;
+impl_addr_wrapper_fn!(get_characterCount, GET_CHARACTERCOUNT_ADDR, i32, this: *mut Il2CppObject);
+
 pub fn init(UnityEngine_TextRenderingModule: *const Il2CppImage) {
     get_class_or_return!(UnityEngine_TextRenderingModule, UnityEngine, TextGenerator);
+    unsafe {
+        GET_CHARACTERCOUNTVISIBLE_ADDR = get_method_addr(TextGenerator, c"get_characterCountVisible", 0);
+        GET_CHARACTERCOUNT_ADDR = get_method_addr(TextGenerator, c"get_characterCount", 0);
+    }
     let PopulateWithErrors_addr = get_method_addr(TextGenerator, c"PopulateWithErrors", 3);
     new_hook!(PopulateWithErrors_addr, PopulateWithErrors);
 }
