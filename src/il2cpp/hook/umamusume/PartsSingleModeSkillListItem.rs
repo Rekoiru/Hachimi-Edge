@@ -3,7 +3,7 @@ use crate::{
     il2cpp::{
         ext::Il2CppObjectExt,
         hook::{
-            UnityEngine_CoreModule::{Component, RectTransform},
+            UnityEngine_CoreModule::{Component, RectTransform, Transform},
             UnityEngine_UI::Text,
         },
         sql::TextDataQuery,
@@ -36,7 +36,12 @@ fn UpdateItemCommon(this: *mut Il2CppObject, skill_info: *mut Il2CppObject, orig
 
     let is_small_jp = Hachimi::instance().game.region == Region::Japan
         && !this.is_null()
-        && unsafe { &*this }.name() == "PartsSingleModeSkillListItem_S";
+        && unsafe { &*this }.name() == "PartsSingleModeSkillListItem_S"
+        && {
+            let tr = Component::get_transform(this);
+            let parent = if !tr.is_null() { Transform::get_parent(tr) } else { std::ptr::null_mut() };
+            parent.is_null() || !unsafe { &*parent }.name().starts_with("PartsRaceAnalyzeRaceEventListItem")
+        };
 
     // Name should always exist, but let's be sure.
     if !name.is_null() {
