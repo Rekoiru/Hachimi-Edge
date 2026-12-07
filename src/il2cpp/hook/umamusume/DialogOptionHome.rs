@@ -1453,7 +1453,7 @@ fn open_hachimi_settings_dialog() {
     let Some(syms) = SYMBOLS.get() else {
         return;
     };
-    info!("open_hachimi_settings_dialog: opening settings dialog");
+    //info!("open_hachimi_settings_dialog: opening settings dialog");
     let dialog_data = Data::new();
     if dialog_data.is_null() {
         warn!("open_hachimi_settings_dialog: dialog data initialization allocated a NULL reference");
@@ -1747,7 +1747,7 @@ fn open_hachimi_settings_dialog() {
 
     configure_dialog_data(syms, dialog_data, root_go);
     DialogManager::PushDialog(dialog_data);
-    info!("open_hachimi_settings_dialog: settings dialog pushed successfully");
+    //info!("open_hachimi_settings_dialog: settings dialog pushed successfully");
 }
 
 fn init_option_layout(syms: &Symbols, parent_rt: *mut Il2CppObject) {
