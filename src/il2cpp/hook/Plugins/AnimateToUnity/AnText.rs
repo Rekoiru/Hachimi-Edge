@@ -128,7 +128,7 @@ extern "C" fn _UpdateText(this: *mut Il2CppObject) {
                     y: config.position_offset_y.unwrap_or(0.0)
                 };
                 set_field_value(this, unsafe { TEXT_OFFSET_FIELD }, &offset);
-                
+
                 _UpdatePosition(this);
             }
         }
@@ -171,7 +171,7 @@ extern "C" fn _UpdateText(this: *mut Il2CppObject, method: usize) {
                     y: config.position_offset_y.unwrap_or(0.0)
                 };
                 set_field_value(this, unsafe { TEXT_OFFSET_FIELD }, &offset);
-                
+
                 _UpdatePosition(this);
             }
         }

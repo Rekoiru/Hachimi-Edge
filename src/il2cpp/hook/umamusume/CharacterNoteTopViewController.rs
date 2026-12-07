@@ -26,7 +26,7 @@ extern "C" fn InitializeView(this: *mut Il2CppObject) -> *mut Il2CppObject {
             gallery_button,
             config,
             Vector2_t { x: 240.0, y: 110.0 },
-            Vector2_t { x: -41.0, y: 1.6 },
+            Vector2_t { x: -41.0, y: 3.0 },
         );
     }
 
@@ -36,7 +36,7 @@ extern "C" fn InitializeView(this: *mut Il2CppObject) -> *mut Il2CppObject {
             talk_gallery_button,
             config,
             Vector2_t { x: 210.0, y: 110.0 },
-            Vector2_t { x: -10.0, y: 1.6 },
+            Vector2_t { x: -10.0, y: 3.0 },
         );
     }
 
