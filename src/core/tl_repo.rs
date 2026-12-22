@@ -172,6 +172,7 @@ static NUM_THREADS: Lazy<usize> = Lazy::new(|| {
 
 const INCREMENTAL_UPDATE_LIMIT_GITHUB: usize = 55; 
 const INCREMENTAL_UPDATE_LIMIT_GITLAB: usize = 250; 
+const MOD_INCREMENTAL_UPDATE_LIMIT: usize = 100;
 const INCREMENTAL_SIZE_RATIO_THRESHOLD: f64 = 0.8;
 const ZIP_SIZE_WARNING_RATIO: f64 = 1.2;  // Warn if ZIP is 1.2x larger than changes
 
@@ -566,12 +567,13 @@ impl Updater {
 
         if !update_files.is_empty() {
 
-            let will_use_zip = Self::should_use_zip_download(
-                update_files.len(),
-                update_size,
-                total_size,
-                &mod_index.base_url,
-            );
+            let will_use_zip = update_files.len() > MOD_INCREMENTAL_UPDATE_LIMIT
+                || Self::should_use_zip_download(
+                    update_files.len(),
+                    update_size,
+                    total_size,
+                    &mod_index.base_url,
+                );
             let mut actual_download_size = if will_use_zip { total_size } else { update_size };
             if will_use_zip {
                 if let Some(zip_size) = Self::fetch_zip_content_length(&mod_index.zip_url) {

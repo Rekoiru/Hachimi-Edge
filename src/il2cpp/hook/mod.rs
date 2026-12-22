@@ -58,6 +58,7 @@ macro_rules! find_nested_class_or_return {
 }
 
 // shorter ver of doing impl_addr_wrapper_fn!()
+#[allow(unused_macros)]
 macro_rules! def_method_wrapper_fn {
     ($name:tt, $addr:tt, $ret:ty, $($v:ident: $t:ty),*) => {
         static mut $addr: usize = 0;
