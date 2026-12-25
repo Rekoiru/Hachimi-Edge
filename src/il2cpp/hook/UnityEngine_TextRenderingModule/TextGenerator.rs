@@ -27,6 +27,7 @@ use crate::{
 
 static DUMPED_PATHS: Lazy<Mutex<FnvHashSet<String>>> = Lazy::new(|| Mutex::default());
 static SYSTEM_TEXT_COMPONENTS: Lazy<Mutex<FnvHashSet<i32>>> = Lazy::new(|| Mutex::default());
+static FORCED_AUTO_NARROW_IDS: Lazy<Mutex<FnvHashSet<i32>>> = Lazy::new(|| Mutex::default());
 
 struct StoredPosition {
     base: Vector2_t,
@@ -47,9 +48,17 @@ pub fn mark_as_system_text_component(this: *mut Il2CppObject) {
     }
 }
 
+pub fn force_auto_narrow(obj: *mut Il2CppObject) {
+    if obj.is_null() { return; }
+    FORCED_AUTO_NARROW_IDS.lock().unwrap().insert(Object::get_instanceID(obj));
+}
+
 pub fn should_auto_narrow(obj: *mut Il2CppObject) -> bool {
-    if obj.is_null() {
+    if obj.is_null() || Hachimi::instance().game.region != Region::Japan {
         return false;
+    }
+    if FORCED_AUTO_NARROW_IDS.lock().unwrap().contains(&Object::get_instanceID(obj)) {
+        return true;
     }
     let text_settings = Hachimi::instance().localized_data.load().text_settings.load();
     if !text_settings.auto_narrow && text_settings.text_properties_overrides.is_empty() {
@@ -189,7 +198,11 @@ extern "C" fn PopulateWithErrors(
             if let Some(ls) = common.line_spacing { settings.lineSpacing = ls; }
             if let Some(ho) = common.horizontal_overflow {
                 settings.horizontalOverflow = ho;
-            } else if common.auto_narrow == Some(true) && !settings.resizeTextForBestFit && settings.verticalOverflow != 1 {
+            } else if Hachimi::instance().game.region == Region::Japan
+                && common.auto_narrow == Some(true)
+                && !settings.resizeTextForBestFit
+                && settings.verticalOverflow != 1
+            {
                 settings.horizontalOverflow = 1;
             }
             if let Some(vo) = common.vertical_overflow { settings.verticalOverflow = vo; }
@@ -303,7 +316,7 @@ fn log_text(
         (zero(), zero(), zero(), zero(), zero())
     };
 
-    info!("[{}] {}Original: [{}], {}FontSize: {}, BestFit: {}, HorizontalOverflow: {}, VerticalOverflow: {}, RichText: {}, ContentSizeFitter: {}, SizeDelta: (x: {}, y: {}), AnchoredPosition: (x: {}, y: {}), AnchorMin: (x: {}, y: {}), AnchorMax: (x: {}, y: {}), Pivot: (x: {}, y: {}), TextAnchor: {}, Extents: (x: {}, y: {}), Object: {}",
+    info!("[{}] {}Original: [{}], {}FontSize: {}, BestFit: {}, HorizontalOverflow: {}, VerticalOverflow: {}, RichText: {}, ContentSizeFitter: {}, SizeDelta: (x: {}, y: {}), AnchoredPosition: (x: {}, y: {}), AnchorMin: (x: {}, y: {}), AnchorMax: (x: {}, y: {}), Pivot: (x: {}, y: {}), TextAnchor: {}, Extents: (x: {}, y: {}), Object: [{}]",
         label, hash_part, orig, proc_part,
         settings.fontSize, settings.resizeTextForBestFit,
         settings.horizontalOverflow, settings.verticalOverflow,
@@ -334,18 +347,18 @@ fn get_content_size_fitter_status(context: *mut Il2CppObject) -> &'static str {
 
 fn resolve_ancestor(mut transform: *mut Il2CppObject, levels: u32, label: &str, dbg: bool) -> *mut Il2CppObject {
     if dbg {
-        info!("[PositionOffset] {} Start: {:#x} Name: [{}] Target Ancestor: {}", label, transform as usize, unsafe { (*transform).name() }, levels);
+        debug!("[PositionOffset] {} Start: {:#x} Name: [{}] Target Ancestor: {}", label, transform as usize, unsafe { (*transform).name() }, levels);
     }
     for i in 0..levels {
         let parent = Transform::get_parent(transform);
         if parent.is_null() {
-            if dbg { info!("[PositionOffset] {} hit null parent at level: {}", label, i); }
+            if dbg { debug!("[PositionOffset] {} hit null parent at level: {}", label, i); }
             break;
         }
         transform = parent;
     }
     if dbg {
-        info!("[PositionOffset] {} Resolved Target: {:#x} Name: [{}]", label, transform as usize, unsafe { (*transform).name() });
+        debug!("[PositionOffset] {} Resolved Target: {:#x} Name: [{}]", label, transform as usize, unsafe { (*transform).name() });
     }
     transform
 }
@@ -354,13 +367,13 @@ fn apply_sibling_overrides(anchor: *mut Il2CppObject, names: &str, properties: &
     for sib_name in names.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
         if let Some(sibling) = find_sibling_by_name(anchor, sib_name) {
             if dbg {
-                info!("[SiblingOffset] FOUND SIBLING: [{}] Transform: {:#x}", sib_name, sibling as usize);
+                debug!("[SiblingOffset] FOUND SIBLING: [{}] Transform: {:#x}", sib_name, sibling as usize);
             }
             apply_common_overrides(sibling, properties, dbg);
         } else if dbg {
             let parent = Transform::get_parent(anchor);
             let parent_name = if parent.is_null() { "null".to_string() } else { get_hierarchy_path(parent) };
-            info!("[SiblingOffset] NOT FOUND Name: [{}] Under Parent: [{}] of Anchor: {:#x}", sib_name, parent_name, anchor as usize);
+            debug!("[SiblingOffset] NOT FOUND Name: [{}] Under Parent: [{}] of Anchor: {:#x}", sib_name, parent_name, anchor as usize);
         }
     }
 }
@@ -506,11 +519,7 @@ fn apply_common_overrides(
                     let (base_x, base_y) = if let Some(stored) = pos_map.get(&key) {
                         let dx = (current_pos.x - stored.applied.x).abs();
                         let dy = (current_pos.y - stored.applied.y).abs();
-                        if dx < 0.5 && dy < 0.5 {
-                            (stored.base.x, stored.base.y)
-                        } else {
-                            (current_pos.x, current_pos.y)
-                        }
+                        if dx < 0.5 && dy < 0.5 { (stored.base.x, stored.base.y) } else { (current_pos.x, current_pos.y) }
                     } else {
                         (current_pos.x, current_pos.y)
                     };
@@ -522,7 +531,7 @@ fn apply_common_overrides(
                     new_y += props.position_offset_y.unwrap_or(0.0);
 
                     if debug {
-                        info!("[PositionOffset] APPLY transform: {:#x} Base: ({}, {}) -> New: ({}, {})",
+                        debug!("[PositionOffset] APPLY transform: {:#x} Base: ({}, {}) -> New: ({}, {})",
                             key, base_x, base_y, new_x, new_y);
                     }
 

@@ -81,6 +81,7 @@ pub mod PartsCommonHeaderTitle;
 pub mod PartsSingleModeHeaderTitle;
 pub mod PartsCharacterProperList;
 mod PaddockCharaStatus;
+pub mod PartsNickNameRibbon;
 mod PartsGetSkillPlate;
 pub mod PartsSingleModeStartProperFrame;
 mod PartsSingleModeStartProperStatus;
@@ -180,6 +181,7 @@ pub fn init() {
     ProperIcon::init(image);
     PartsCharacterProperList::init(image);
     PaddockCharaStatus::init(image);
+    PartsNickNameRibbon::init(image);
     PartsGetSkillPlate::init(image);
     PartsSingleModeStartProperFrame::init(image);
     PartsSingleModeStartProperStatus::init(image);
